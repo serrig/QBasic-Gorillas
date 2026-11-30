@@ -4,7 +4,6 @@ import {
   Crater,
   Gorilla,
   Particle,
-  Projectile,
   SunState,
   GameSettings,
   GameState,
@@ -13,15 +12,7 @@ import {
   WINDOW_LIT_COLOR,
   WINDOW_UNLIT_COLOR,
 } from '../utils/cityGenerator';
-import {
-  checkBuildingCollision,
-  checkGorillaCollision,
-  checkSunCollision,
-  computeTrajectoryPreview,
-  GRAVITY_SCALE,
-  WIND_SCALE,
-  VELOCITY_SCALE,
-} from '../utils/physics';
+import { BallisticFlight } from '../simulation/ballisticFlight';
 import { sound } from '../audio/soundEffects';
 
 interface GorillaCanvasProps {
@@ -35,10 +26,11 @@ interface GorillaCanvasProps {
   wind: number;
   settings: GameSettings;
   gameState: GameState;
-  activeProjectile: Projectile | null;
+  flight: BallisticFlight;
+  isFiring: boolean;
   onBananaMove?: (pos: { x: number; y: number }) => void;
   onBananaHitBuilding: (crater: Crater) => void;
-  onBananaHitGorilla: (victim: 1 | 2) => void;
+  onBananaHitGorilla: (victim: 1 | 2, shooter: 1 | 2) => void;
   onBananaOutOfBounds: () => void;
   onDragAimChange?: (angle: number, power: number) => void;
   onSunGasp?: () => void;
@@ -56,7 +48,8 @@ export const GorillaCanvas: React.FC<GorillaCanvasProps> = ({
   wind,
   settings,
   gameState,
-  activeProjectile,
+  flight,
+  isFiring,
   onBananaHitBuilding,
   onBananaHitGorilla,
   onBananaOutOfBounds,
@@ -109,7 +102,8 @@ export const GorillaCanvas: React.FC<GorillaCanvasProps> = ({
     wind,
     settings,
     gameState,
-    activeProjectile,
+    flight,
+    isFiring,
     onBananaHitBuilding,
     onBananaHitGorilla,
     onBananaOutOfBounds,
@@ -129,7 +123,8 @@ export const GorillaCanvas: React.FC<GorillaCanvasProps> = ({
       wind,
       settings,
       gameState,
-      activeProjectile,
+      flight,
+      isFiring,
       onBananaHitBuilding,
       onBananaHitGorilla,
       onBananaOutOfBounds,
@@ -147,7 +142,8 @@ export const GorillaCanvas: React.FC<GorillaCanvasProps> = ({
     wind,
     settings,
     gameState,
-    activeProjectile,
+    flight,
+    isFiring,
     onBananaHitBuilding,
     onBananaHitGorilla,
     onBananaOutOfBounds,
@@ -305,7 +301,8 @@ export const GorillaCanvas: React.FC<GorillaCanvasProps> = ({
         wind,
         settings,
         gameState,
-        activeProjectile,
+        flight,
+        isFiring,
         buildings,
         craters,
         onBananaHitBuilding,
@@ -489,35 +486,29 @@ export const GorillaCanvas: React.FC<GorillaCanvasProps> = ({
         ctx.drawImage(buildingCanvasRef.current, 0, 0);
       }
 
+      const activeSnapshot = flight.snapshot;
+
       // 4. Trajectory Preview in Sandbox mode or if enabled in settings
       if (
         (settings.showTrajectoryTrail || gameState === 'PLAYING') &&
         gameState === 'PLAYING' &&
-        !activeProjectile
+        !isFiring &&
+        !activeSnapshot
       ) {
         const shooter = currentTurn === 1 ? gorilla1 : gorilla2;
-        const rad = (currentAngle * Math.PI) / 180;
-        const speed = (currentPower / 100) * 160 * VELOCITY_SCALE;
         const hDir = currentTurn === 1 ? 1 : -1;
-        const vx0 = Math.cos(rad) * speed * hDir;
-        const vy0 = -Math.sin(rad) * speed;
-
         const startX = shooter.x + (currentTurn === 1 ? 14 : -14);
         const startY = shooter.y - 28;
 
         if (settings.showTrajectoryTrail) {
-          const previewPoints = computeTrajectoryPreview(
-            startX,
-            startY,
-            vx0,
-            vy0,
-            settings.gravity,
+          const previewPoints = flight.preview(shooter, currentAngle, currentPower, {
+            gravity: settings.gravity,
             wind,
             width,
             height,
             buildings,
-            craters
-          );
+            craters,
+          });
 
           if (previewPoints.length > 1) {
             ctx.save();
@@ -590,7 +581,7 @@ export const GorillaCanvas: React.FC<GorillaCanvasProps> = ({
             const dancePhase = Math.floor(animFrameRef.current / 12) % 2;
             armPose = dancePhase === 0 ? 'victory_left' : 'victory_right';
           }
-        } else if (activeProjectile && activeProjectile.shooter === gorilla.playerNumber) {
+        } else if (activeSnapshot && activeSnapshot.shooter === gorilla.playerNumber) {
           armPose = isP1 ? 'throw_right' : 'throw_left';
         }
 
@@ -682,99 +673,80 @@ export const GorillaCanvas: React.FC<GorillaCanvasProps> = ({
       drawGorilla(gorilla2, currentTurn === 2);
 
       // 6. Projectile Physics & Rendering (Active Flying Banana)
-      if (activeProjectile) {
-        const p = activeProjectile;
+      if (flight.isActive) {
+        const { snapshot: p, events } = flight.step(dt, {
+          gravity: settings.gravity,
+          wind,
+          width,
+          height,
+          buildings,
+          craters,
+          gorilla1,
+          gorilla2,
+          sun,
+        });
 
-        // Apply physics
-        p.vx += wind * WIND_SCALE * dt;
-        p.vy += settings.gravity * GRAVITY_SCALE * dt;
-        p.x += p.vx * dt;
-        p.y += p.vy * dt;
-        p.rotation += p.spinSpeed * dt;
+        if (p) {
+          // Draw Banana Trail
+          ctx.save();
+          for (let i = 0; i < p.trail.length; i++) {
+            const pt = p.trail[i];
+            const trailAlpha = (i / p.trail.length) * 0.6;
+            ctx.fillStyle = `rgba(255, 255, 85, ${trailAlpha})`;
+            ctx.fillRect(pt.x - 1.5, pt.y - 1.5, 3, 3);
+          }
+          ctx.restore();
 
-        // Record flight trail
-        p.trail.push({ x: p.x, y: p.y });
-        if (p.trail.length > 25) {
-          p.trail.shift();
+          // Draw Spinning Banana
+          ctx.save();
+          ctx.translate(p.x, p.y);
+          ctx.rotate(p.rotation);
+
+          // Banana curved body
+          ctx.fillStyle = '#FFFF00'; // EGA Bright Yellow
+          ctx.beginPath();
+          ctx.arc(0, 0, 7, -0.3, Math.PI * 0.9);
+          ctx.quadraticCurveTo(0, 2, -6, 0);
+          ctx.fill();
+          ctx.lineWidth = 1;
+          ctx.strokeStyle = '#AA5500'; // Darker peel seam
+          ctx.stroke();
+
+          // Brown tip
+          ctx.fillStyle = '#654321';
+          ctx.fillRect(4, -3, 2, 2);
+          ctx.restore();
         }
 
-        // Draw Banana Trail
-        ctx.save();
-        for (let i = 0; i < p.trail.length; i++) {
-          const pt = p.trail[i];
-          const trailAlpha = (i / p.trail.length) * 0.6;
-          ctx.fillStyle = `rgba(255, 255, 85, ${trailAlpha})`;
-          ctx.fillRect(pt.x - 1.5, pt.y - 1.5, 3, 3);
-        }
-        ctx.restore();
-
-        // Draw Spinning Banana
-        ctx.save();
-        ctx.translate(p.x, p.y);
-        ctx.rotate(p.rotation);
-
-        // Banana curved body
-        ctx.fillStyle = '#FFFF00'; // EGA Bright Yellow
-        ctx.beginPath();
-        ctx.arc(0, 0, 7, -0.3, Math.PI * 0.9);
-        ctx.quadraticCurveTo(0, 2, -6, 0);
-        ctx.fill();
-        ctx.lineWidth = 1;
-        ctx.strokeStyle = '#AA5500'; // Darker peel seam
-        ctx.stroke();
-
-        // Brown tip
-        ctx.fillStyle = '#654321';
-        ctx.fillRect(4, -3, 2, 2);
-        ctx.restore();
-
-        // Check Sun interaction
-        const sunCheck = checkSunCollision(p.x, p.y, 6, sun);
-        if (sunCheck.isNear && sun.expression !== 'shocked') {
-          if (sun.expression !== 'surprised') {
+        for (const event of events) {
+          if (event.type === 'sun_gasp') {
             sun.expression = 'surprised';
             sun.surprisedTimer = 45;
             sound.playSunGasp();
             propsRef.current.onSunGasp?.();
+          } else if (event.type === 'sun_hit') {
+            sun.expression = 'shocked';
+            sun.surprisedTimer = 120;
+            sound.playSunHit();
+            spawnExplosion(event.x, event.y, false);
+            propsRef.current.onSunHit?.();
+          } else if (event.type === 'hit_gorilla') {
+            spawnExplosion(event.x, event.y, true);
+            sound.playExplosion(true);
+            onBananaHitGorilla(event.victim, event.shooter);
+            ctx.restore();
+            return;
+          } else if (event.type === 'hit_building') {
+            spawnExplosion(event.crater.x, event.crater.y, false);
+            sound.playExplosion(false);
+            onBananaHitBuilding(event.crater);
+            ctx.restore();
+            return;
+          } else if (event.type === 'out_of_bounds') {
+            onBananaOutOfBounds();
+            ctx.restore();
+            return;
           }
-        }
-        if (sunCheck.isHit && sun.expression !== 'shocked') {
-          sun.expression = 'shocked';
-          sun.surprisedTimer = 120;
-          sound.playSunHit();
-          spawnExplosion(p.x, p.y, false);
-          propsRef.current.onSunHit?.();
-        }
-
-        // Check Gorilla collision (P1 or P2)
-        const hitG1 = checkGorillaCollision(p.x, p.y, 6, gorilla1);
-        const hitG2 = checkGorillaCollision(p.x, p.y, 6, gorilla2);
-
-        if (hitG1 || hitG2) {
-          const victim = hitG1 ? 1 : 2;
-          spawnExplosion(p.x, p.y, true);
-          sound.playExplosion(true);
-          onBananaHitGorilla(victim);
-          ctx.restore();
-          return;
-        }
-
-        // Check Building collision
-        const hitBuilding = checkBuildingCollision(p.x, p.y, buildings, craters);
-        if (hitBuilding) {
-          spawnExplosion(p.x, p.y, false);
-          sound.playExplosion(false);
-          const craterRadius = 24 + Math.floor(Math.random() * 6);
-          onBananaHitBuilding({ x: p.x, y: p.y, radius: craterRadius });
-          ctx.restore();
-          return;
-        }
-
-        // Check Out of bounds
-        if (p.y > height + 20 || p.x < -80 || p.x > width + 80) {
-          onBananaOutOfBounds();
-          ctx.restore();
-          return;
         }
       }
 
@@ -821,7 +793,7 @@ export const GorillaCanvas: React.FC<GorillaCanvasProps> = ({
 
   // Touch and Mouse interactive dragging to aim
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (gameState !== 'PLAYING' || activeProjectile || !onDragAimChange) return;
+    if (gameState !== 'PLAYING' || isFiring || !onDragAimChange) return;
 
     const canvas = mainCanvasRef.current;
     if (!canvas) return;

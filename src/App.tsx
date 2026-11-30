@@ -11,11 +11,11 @@ import {
   Building,
   Crater,
   Gorilla,
-  Projectile,
   GameSettings,
 } from './types/game';
 import { generateCity } from './utils/cityGenerator';
-import { calculateLaunchVelocity, calculateAIMove, calculateNextWind } from './utils/physics';
+import { calculateAIMove, calculateNextWind } from './utils/physics';
+import { BallisticFlight } from './simulation/ballisticFlight';
 import { sound } from './audio/soundEffects';
 import { GorillaCanvas } from './components/GorillaCanvas';
 import { ControlPanel } from './components/ControlPanel';
@@ -120,7 +120,8 @@ export default function App() {
   const [power, setPower] = useState<number>(60);
   const [wind, setWind] = useState<number>(0);
 
-  const [activeProjectile, setActiveProjectile] = useState<Projectile | null>(null);
+  const [isFiring, setIsFiring] = useState<boolean>(false);
+  const flightRef = useRef<BallisticFlight>(new BallisticFlight());
 
   const [roundWinner, setRoundWinner] = useState<Gorilla | null>(null);
   const [roundLoser, setRoundLoser] = useState<Gorilla | null>(null);
@@ -170,7 +171,8 @@ export default function App() {
       setGorilla2(city.gorilla2);
       setCurrentTurn(startingPlayer);
       setWind(initialWind);
-      setActiveProjectile(null);
+      flightRef.current.clear();
+      setIsFiring(false);
       setTotalShotsThisRound(0);
       setRoundWinner(null);
       setRoundLoser(null);
@@ -228,7 +230,8 @@ export default function App() {
     setGorilla2(city.gorilla2);
     setCurrentTurn(1);
     setWind(initialWind);
-    setActiveProjectile(null);
+    flightRef.current.clear();
+    setIsFiring(false);
     setTotalShotsThisRound(0);
     setRoundWinner(null);
     setRoundLoser(null);
@@ -238,14 +241,10 @@ export default function App() {
   };
 
   const handleFire = useCallback(() => {
-    if (gameState !== 'PLAYING' || activeProjectile) return;
+    if (gameState !== 'PLAYING' || isFiring) return;
 
     const shooter = currentTurn === 1 ? gorilla1 : gorilla2;
-    const { vx, vy } = calculateLaunchVelocity(shooter.playerNumber, angle, power);
-
-    // Initial banana position (near the gorilla's raised hand)
-    const startX = shooter.x + (shooter.playerNumber === 1 ? 14 : -14);
-    const startY = shooter.y - 28;
+    flightRef.current.launch(shooter, angle, power);
 
     sound.playThrow();
 
@@ -255,22 +254,13 @@ export default function App() {
       matchStatsRef.current.p2Shots += 1;
     }
 
-    setActiveProjectile({
-      x: startX,
-      y: startY,
-      vx,
-      vy,
-      rotation: 0,
-      spinSpeed: 14,
-      trail: [{ x: startX, y: startY }],
-      shooter: shooter.playerNumber,
-    });
-
+    setIsFiring(true);
     setTotalShotsThisRound((prev) => prev + 1);
-  }, [gameState, activeProjectile, currentTurn, gorilla1, gorilla2, angle, power]);
+  }, [gameState, isFiring, currentTurn, gorilla1, gorilla2, angle, power]);
 
   const advanceTurn = useCallback(() => {
-    setActiveProjectile(null);
+    flightRef.current.clear();
+    setIsFiring(false);
 
     const nextPlayer: 1 | 2 = currentTurn === 1 ? 2 : 1;
     setCurrentTurn(nextPlayer);
@@ -314,15 +304,15 @@ export default function App() {
   );
 
   const handleBananaHitGorilla = useCallback(
-    (victimNumber: 1 | 2) => {
-      const currentProj = activeProjectile;
-      setActiveProjectile(null);
+    (victimNumber: 1 | 2, shooterNumber: 1 | 2) => {
+      flightRef.current.clear();
+      setIsFiring(false);
 
       const isP1Victim = victimNumber === 1;
       const winnerNumber: 1 | 2 = isP1Victim ? 2 : 1;
 
       // Track friendly fire if shooter hit themselves
-      if (currentProj && currentProj.shooter === victimNumber) {
+      if (shooterNumber === victimNumber) {
         matchStatsRef.current.friendlyFires += 1;
       }
 
@@ -409,7 +399,7 @@ export default function App() {
         setGameState(isMatchOver ? 'MATCH_VICTORY' : 'ROUND_OVER');
       }, 1100);
     },
-    [gorilla1, gorilla2, targetScore, gameMode, activeProjectile, wind, totalShotsThisRound, aiDifficulty, roundNumber, settings.gravity, settings.gravityName, consent?.statsStorage]
+    [gorilla1, gorilla2, targetScore, gameMode, wind, totalShotsThisRound, aiDifficulty, roundNumber, settings.gravity, settings.gravityName, consent?.statsStorage]
   );
 
   const handleBananaOutOfBounds = useCallback(() => {
@@ -431,7 +421,7 @@ export default function App() {
       gameState === 'PLAYING' &&
       gameMode === '1P_VS_CPU' &&
       currentTurn === 2 &&
-      !activeProjectile
+      !isFiring
     ) {
       // Calculate realistic AI decision
       const aiMove = calculateAIMove(
@@ -466,7 +456,7 @@ export default function App() {
     gameState,
     gameMode,
     currentTurn,
-    activeProjectile,
+    isFiring,
     gorilla1,
     gorilla2,
     wind,
@@ -502,7 +492,8 @@ export default function App() {
     if (cpuThinkingTimeoutRef.current) {
       clearTimeout(cpuThinkingTimeoutRef.current);
     }
-    setActiveProjectile(null);
+    flightRef.current.clear();
+    setIsFiring(false);
     setGameState('TITLE_MENU');
     setShowSettingsModal(false);
     setShowStatsModal(false);
@@ -541,7 +532,8 @@ export default function App() {
             wind={wind}
             settings={settings}
             gameState={gameState}
-            activeProjectile={activeProjectile}
+            flight={flightRef.current}
+            isFiring={isFiring}
             onBananaHitBuilding={handleBananaHitBuilding}
             onBananaHitGorilla={handleBananaHitGorilla}
             onBananaOutOfBounds={handleBananaOutOfBounds}
@@ -565,7 +557,7 @@ export default function App() {
             onChangeAngle={setAngle}
             onChangePower={setPower}
             onFire={handleFire}
-            isFiring={activeProjectile !== null}
+            isFiring={isFiring}
             gameMode={gameMode}
             gameState={gameState}
             targetScore={targetScore}
