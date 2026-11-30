@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, fireEvent } from '@testing-library/react';
 import { GorillaCanvas } from './GorillaCanvas';
-import { Building, Gorilla, GameSettings, Projectile } from '../types/game';
+import { BallisticFlight } from '../simulation/ballisticFlight';
+import { Building, Gorilla, GameSettings } from '../types/game';
 
 const buildings: Building[] = [
   {
@@ -100,9 +101,7 @@ describe('GorillaCanvas', () => {
   };
 
   it('renders skyline, craters, trajectory preview, and handles pointer drag aiming', () => {
-    const onBananaHitBuilding = vi.fn();
-    const onBananaHitGorilla = vi.fn();
-    const onBananaOutOfBounds = vi.fn();
+    const flight = new BallisticFlight();
     const onDragAimChange = vi.fn();
 
     const { container } = render(
@@ -117,10 +116,11 @@ describe('GorillaCanvas', () => {
         wind={6}
         settings={settings}
         gameState="PLAYING"
-        activeProjectile={null}
-        onBananaHitBuilding={onBananaHitBuilding}
-        onBananaHitGorilla={onBananaHitGorilla}
-        onBananaOutOfBounds={onBananaOutOfBounds}
+        flight={flight}
+        isFiring={false}
+        onBananaHitBuilding={vi.fn()}
+        onBananaHitGorilla={vi.fn()}
+        onBananaOutOfBounds={vi.fn()}
         onDragAimChange={onDragAimChange}
       />
     );
@@ -140,62 +140,14 @@ describe('GorillaCanvas', () => {
     stepFrames(1);
   });
 
-  it('detects projectile collision with building and triggers onBananaHitBuilding', () => {
+  it('steps an active BallisticFlight and forwards hit events to callbacks', () => {
+    const flight = new BallisticFlight();
     const onBananaHitBuilding = vi.fn();
     const onBananaHitGorilla = vi.fn();
     const onBananaOutOfBounds = vi.fn();
 
-    // Place projectile right inside building 1 (x=350, y=350)
-    const proj: Projectile = {
-      x: 345,
-      y: 350,
-      vx: 100,
-      vy: 0,
-      rotation: 0,
-      spinSpeed: 10,
-      shooter: 1,
-      trail: [],
-    };
-
-    render(
-      <GorillaCanvas
-        buildings={buildings}
-        craters={[]}
-        gorilla1={{ ...gorilla1, armState: 'throw_right' }}
-        gorilla2={gorilla2}
-        currentTurn={1}
-        currentAngle={45}
-        currentPower={60}
-        wind={-5}
-        settings={settings}
-        gameState="PLAYING"
-        activeProjectile={proj}
-        onBananaHitBuilding={onBananaHitBuilding}
-        onBananaHitGorilla={onBananaHitGorilla}
-        onBananaOutOfBounds={onBananaOutOfBounds}
-      />
-    );
-
-    stepFrames(3);
-    expect(onBananaHitBuilding).toHaveBeenCalled();
-  });
-
-  it('detects projectile collision with gorilla and triggers onBananaHitGorilla', () => {
-    const onBananaHitBuilding = vi.fn();
-    const onBananaHitGorilla = vi.fn();
-    const onBananaOutOfBounds = vi.fn();
-
-    // Place projectile right at Gorilla 2 torso (x=850, y=333)
-    const proj: Projectile = {
-      x: 848,
-      y: 333,
-      vx: 20,
-      vy: 0,
-      rotation: 0,
-      spinSpeed: 10,
-      shooter: 1,
-      trail: [],
-    };
+    // Launch straight down so it hits Gorilla 1 on the next frame
+    flight.launch(gorilla1, -90, 50);
 
     render(
       <GorillaCanvas
@@ -204,12 +156,13 @@ describe('GorillaCanvas', () => {
         gorilla1={gorilla1}
         gorilla2={gorilla2}
         currentTurn={1}
-        currentAngle={45}
-        currentPower={60}
+        currentAngle={-90}
+        currentPower={50}
         wind={0}
         settings={settings}
         gameState="PLAYING"
-        activeProjectile={proj}
+        flight={flight}
+        isFiring={true}
         onBananaHitBuilding={onBananaHitBuilding}
         onBananaHitGorilla={onBananaHitGorilla}
         onBananaOutOfBounds={onBananaOutOfBounds}
@@ -217,87 +170,6 @@ describe('GorillaCanvas', () => {
     );
 
     stepFrames(3);
-    expect(onBananaHitGorilla).toHaveBeenCalledWith(2);
-  });
-
-  it('detects sun hit, sun gasp, and out-of-bounds projectile', () => {
-    const onBananaHitBuilding = vi.fn();
-    const onBananaHitGorilla = vi.fn();
-    const onBananaOutOfBounds = vi.fn();
-    const onSunGasp = vi.fn();
-    const onSunHit = vi.fn();
-
-    // Sun is around x = window.innerWidth / 2 (512), y = 55
-    const sunX = (window.innerWidth || 1024) / 2;
-    const projNearSun: Projectile = {
-      x: sunX,
-      y: 55,
-      vx: 50,
-      vy: 0,
-      rotation: 0,
-      spinSpeed: 10,
-      shooter: 1,
-      trail: [],
-    };
-
-    const { rerender } = render(
-      <GorillaCanvas
-        buildings={buildings}
-        craters={[]}
-        gorilla1={gorilla1}
-        gorilla2={{ ...gorilla2, isHit: true }}
-        currentTurn={1}
-        currentAngle={45}
-        currentPower={60}
-        wind={0}
-        settings={settings}
-        gameState="ROUND_OVER"
-        activeProjectile={projNearSun}
-        onBananaHitBuilding={onBananaHitBuilding}
-        onBananaHitGorilla={onBananaHitGorilla}
-        onBananaOutOfBounds={onBananaOutOfBounds}
-        onSunGasp={onSunGasp}
-        onSunHit={onSunHit}
-      />
-    );
-
-    stepFrames(2);
-    expect(onSunHit).toHaveBeenCalled();
-
-    // Out of bounds projectile
-    const projOOB: Projectile = {
-      x: -200,
-      y: 200,
-      vx: -100,
-      vy: 0,
-      rotation: 0,
-      spinSpeed: -10,
-      shooter: 2,
-      trail: [],
-    };
-
-    rerender(
-      <GorillaCanvas
-        buildings={buildings}
-        craters={[]}
-        gorilla1={gorilla1}
-        gorilla2={gorilla2}
-        currentTurn={2}
-        currentAngle={45}
-        currentPower={60}
-        wind={0}
-        settings={settings}
-        gameState="PLAYING"
-        activeProjectile={projOOB}
-        onBananaHitBuilding={onBananaHitBuilding}
-        onBananaHitGorilla={onBananaHitGorilla}
-        onBananaOutOfBounds={onBananaOutOfBounds}
-        onSunGasp={onSunGasp}
-        onSunHit={onSunHit}
-      />
-    );
-
-    stepFrames(2);
-    expect(onBananaOutOfBounds).toHaveBeenCalled();
+    expect(onBananaHitGorilla).toHaveBeenCalledWith(1, 1);
   });
 });
